@@ -1,0 +1,1440 @@
+<!doctype html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="initial-scale=1,user-scalable=no,maximum-scale=1,width=device-width">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>WebGIS Kerawanan Longsor Kabupaten Boyolali — Fuzzy-AHP</title>
+
+    <!-- =========================================================================
+         [LAPORAN - BAB III METODE: ARSITEKTUR WEBGIS & LIBRARY]
+         WebGIS dibangun di atas hasil ekspor plugin qgis2web berbasis Leaflet.js
+         dan diperluas menggunakan Plotly.js (v2.27.0) untuk visualisasi grafik
+         statistik interaktif secara client-side tanpa server backend.
+         ========================================================================= -->
+    <link rel="stylesheet" href="css/leaflet.css">
+    <link rel="stylesheet" href="css/L.Control.Layers.Tree.css">
+    <link rel="stylesheet" href="css/qgis2web.css">
+    <link rel="stylesheet" href="css/fontawesome-all.min.css">
+    <link rel="stylesheet" href="css/leaflet-search.css">
+    <link rel="stylesheet" href="css/leaflet-measure.css">
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+
+    <style>
+        /* =====================================================================
+           [LAPORAN - DESAIN ANTARMUKA & PALET WARNA TEMATIK LONGSOR]
+           Tema menggunakan gradasi cokelat tanah (#160e0b - #4d3026) sebagai
+           representasi litologi/lahan serta aksen merah (#7f1d1d - #dc2626)
+           sebagai penanda tingkat bahaya longsor. Tata letak dibagi menjadi
+           3 panel (Kontrol Kiri, Peta Tengah, Analisis Kanan).
+           ===================================================================== */
+        :root {
+            --bg-dark: #160e0b;
+            --bg-panel: #241612;
+            --bg-card: #2f1d17;
+            --border-brown: #4d3026;
+            --text-main: #fdf6f0;
+            --text-muted: #c7a99b;
+            --accent-red: #dc2626;
+            --accent-maroon: #7f1d1d;
+            --accent-amber: #d97706;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body {
+            height: 100%;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: var(--bg-dark);
+            color: var(--text-main);
+            overflow: hidden;
+        }
+
+        /* Header Atas */
+        .app-header {
+            height: 54px;
+            padding: 0 18px;
+            background: linear-gradient(90deg, #2b1410 0%, #451515 55%, #2b1812 100%);
+            border-bottom: 2px solid #7f1d1d;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .brand { display: flex; align-items: center; gap: 10px; }
+        .brand-logo {
+            height: 38px; width: auto; object-fit: contain;
+            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
+        }
+        .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.2px; color: #fff7ed; }
+        .brand p { font-size: 11px; color: #e7c6b8; }
+        .header-actions { display: flex; align-items: center; gap: 8px; }
+        .hdr-btn {
+            font-size: 11px; font-weight: 600;
+            padding: 6px 11px; border-radius: 999px;
+            background: #92400e; border: 1px solid #f59e0b;
+            color: #fffbeb; cursor: pointer; white-space: nowrap;
+            display: flex; align-items: center; gap: 5px; transition: 0.15s;
+        }
+        .hdr-btn:hover { background: #b45309; }
+        .header-badge {
+            font-size: 11px; font-weight: 600;
+            padding: 5px 10px; border-radius: 999px;
+            background: rgba(127, 29, 29, 0.55);
+            border: 1px solid #b91c1c;
+            color: #fecaca; white-space: nowrap;
+        }
+
+        /* Tata Letak 3 Panel */
+        .workspace {
+            display: flex;
+            height: calc(100vh - 54px);
+            width: 100%;
+        }
+        .sidebar-left {
+            width: 278px;
+            background: var(--bg-panel);
+            border-right: 1px solid var(--border-brown);
+            overflow-y: auto;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .map-wrapper {
+            flex: 1;
+            position: relative;
+            min-width: 0;
+            height: 100%;
+            background: #2b1d18;
+        }
+        #map { width: 100%; height: 100%; }
+        .sidebar-right {
+            width: 405px;
+            background: var(--bg-panel);
+            border-left: 1px solid var(--border-brown);
+            overflow-y: auto;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        /* Bilah Petunjuk Melayang */
+        .map-hint {
+            position: absolute;
+            bottom: 12px; left: 50%; transform: translateX(-50%);
+            z-index: 900;
+            background: rgba(28, 16, 12, 0.9);
+            border: 1px solid #7f1d1d;
+            color: #fde68a;
+            padding: 5px 14px;
+            border-radius: 999px;
+            font-size: 11px;
+            pointer-events: none;
+            backdrop-filter: blur(4px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+            white-space: nowrap;
+        }
+
+        /* Kartu Legenda Dinamis Melayang */
+        .floating-legend {
+            position: absolute;
+            bottom: 46px; left: 12px;
+            z-index: 900;
+            width: 235px;
+            max-height: 245px;
+            background: rgba(28, 16, 12, 0.93);
+            border: 1px solid #7f1d1d;
+            border-radius: 9px;
+            box-shadow: 0 6px 18px rgba(0,0,0,0.5);
+            backdrop-filter: blur(4px);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .legend-header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 7px 10px;
+            background: rgba(127, 29, 29, 0.35);
+            border-bottom: 1px solid var(--border-brown);
+            font-size: 11px; font-weight: 700; color: #fca5a5;
+            text-transform: uppercase; letter-spacing: 0.5px;
+        }
+        .legend-toggle {
+            background: none; border: none; color: #fde68a;
+            cursor: pointer; font-size: 12px; padding: 0 4px;
+        }
+        .legend-body {
+            padding: 8px 10px;
+            overflow-y: auto;
+            font-size: 11px;
+        }
+        .legend-body.collapsed { display: none; }
+        .legend-sec-title {
+            font-size: 10.5px; font-weight: 700; color: #fbbf24;
+            margin: 6px 0 4px 0;
+        }
+        .legend-sec-title:first-child { margin-top: 0; }
+        .legend-row { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; color: #f5e6df; }
+        .legend-swatch { width: 13px; height: 13px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.25); flex-shrink: 0; }
+
+        /* Styling Kontrol Peta (Zoom, Reset, Measure, Search) */
+        .leaflet-bar {
+            border: 1px solid #7f1d1d !important;
+            border-radius: 8px !important;
+            overflow: hidden;
+            box-shadow: 0 3px 10px rgba(0,0,0,0.45) !important;
+        }
+        .leaflet-bar a,
+        .leaflet-control-measure .leaflet-control-measure-toggle,
+        .leaflet-control-search .search-button {
+            background-color: #241612 !important;
+            background-image: none !important;
+            color: #fdf6f0 !important;
+            border-bottom: 1px solid #4d3026 !important;
+            width: 32px !important;
+            height: 32px !important;
+            line-height: 32px !important;
+            display: flex !important;
+            align-items: center !important;
+            justify-content: center !important;
+            text-indent: 0 !important;
+            font-size: 13px !important;
+            cursor: pointer;
+        }
+        .leaflet-bar a:hover,
+        .leaflet-control-measure .leaflet-control-measure-toggle:hover,
+        .leaflet-control-search .search-button:hover {
+            background-color: #7f1d1d !important;
+            color: #ffffff !important;
+        }
+        .leaflet-control-measure {
+            border: 1px solid #7f1d1d !important;
+            border-radius: 8px !important;
+            background: #241612 !important;
+            color: #fdf6f0 !important;
+            box-shadow: 0 3px 10px rgba(0,0,0,0.45) !important;
+        }
+        .leaflet-control-measure-interaction {
+            background: #241612 !important;
+            color: #fdf6f0 !important;
+            padding: 10px !important;
+            border-radius: 8px !important;
+        }
+        .leaflet-control-measure h3, .leaflet-control-measure p { color: #fdf6f0 !important; }
+        .leaflet-control-measure a.start, .leaflet-control-measure a.cancel { color: #fbbf24 !important; }
+        .leaflet-control-search {
+            background: #241612 !important;
+            border: 1px solid #7f1d1d !important;
+            border-radius: 8px !important;
+            box-shadow: 0 3px 10px rgba(0,0,0,0.45) !important;
+            padding: 0 !important;
+        }
+        .leaflet-control-search .search-input {
+            background: #160e0b !important;
+            color: #fdf6f0 !important;
+            border: none !important;
+            height: 32px !important;
+            padding: 0 10px !important;
+            font-size: 12px !important;
+            outline: none !important;
+            margin: 0 !important;
+        }
+        .leaflet-control-search .search-tooltip {
+            background: #241612 !important;
+            border: 1px solid #7f1d1d !important;
+            color: #fdf6f0 !important;
+        }
+        .leaflet-control-search .search-tip {
+            background: #241612 !important;
+            color: #fdf6f0 !important;
+            border-bottom: 1px solid #4d3026 !important;
+        }
+        .leaflet-control-search .search-tip:hover,
+        .leaflet-control-search .search-tip-select { background: #7f1d1d !important; }
+
+        /* Komponen Kartu Sidebar */
+        .panel-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-brown);
+            border-radius: 10px;
+            padding: 10px 11px;
+        }
+        .panel-title {
+            font-size: 11.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #fca5a5;
+            margin-bottom: 7px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        /* Kontrol Basemap, Filter & Layer */
+        .basemap-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        .filter-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+        .bm-btn, .flt-btn {
+            background: var(--bg-panel);
+            border: 1px solid var(--border-brown);
+            color: var(--text-muted);
+            padding: 5px 8px;
+            border-radius: 6px;
+            font-size: 11px;
+            cursor: pointer;
+            text-align: center;
+            transition: 0.15s;
+        }
+        .flt-btn { flex: 1 1 46%; font-size: 10.5px; }
+        .bm-btn.active, .flt-btn.active {
+            background: #7f1d1d;
+            border-color: #ef4444;
+            color: #fff;
+            font-weight: 600;
+        }
+        .layer-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 3.5px 2px;
+            font-size: 11.5px;
+            color: var(--text-main);
+            cursor: pointer;
+        }
+        .layer-item input { accent-color: #dc2626; cursor: pointer; }
+        .layer-group-lbl {
+            font-size: 10.5px; font-weight: 700; color: #f59e0b;
+            margin: 7px 0 4px 0; padding-top: 6px;
+            border-top: 1px dashed var(--border-brown);
+        }
+        .slider-wrap { margin-top: 7px; padding-top: 6px; border-top: 1px dashed var(--border-brown); }
+        .slider-wrap input[type="range"] { width: 100%; accent-color: #dc2626; }
+        .slider-val { font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; }
+
+        /* Tab Grafik Plotly */
+        .tab-bar { display: flex; gap: 5px; margin-bottom: 8px; }
+        .tab-btn {
+            flex: 1;
+            padding: 6px 4px;
+            font-size: 11px;
+            font-weight: 600;
+            background: var(--bg-panel);
+            color: var(--text-muted);
+            border: 1px solid var(--border-brown);
+            border-radius: 6px;
+            cursor: pointer;
+        }
+        .tab-btn.active {
+            background: linear-gradient(135deg, #991b1b, #92400e);
+            color: #fff;
+            border-color: #f87171;
+        }
+        .chart-panel { display: none; }
+        .chart-panel.active { display: block; }
+        .chart-box { width: 100%; height: 240px; }
+        .chart-box-tall { width: 100%; height: 350px; }
+        .chart-hint { font-size: 10.5px; color: #fbbf24; margin-top: 4px; text-align: center; }
+
+        /* Tabel Peringkat Kecamatan */
+        .rank-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        .rank-table th {
+            text-align: left; padding: 5px 4px;
+            color: #fca5a5; border-bottom: 1px solid var(--border-brown);
+            font-weight: 600;
+        }
+        .rank-table td { padding: 5px 4px; border-bottom: 1px solid rgba(77,48,38,0.45); color: #f5e6df; }
+        .rank-table tr:hover { background: rgba(185, 28, 28, 0.18); cursor: pointer; }
+        .btn-row { display: flex; gap: 6px; margin-top: 8px; }
+        .toggle-btn {
+            flex: 1; padding: 6px;
+            background: var(--bg-panel); border: 1px solid var(--border-brown);
+            color: #fbbf24; font-size: 11px; font-weight: 600;
+            border-radius: 6px; cursor: pointer;
+        }
+        .csv-btn {
+            padding: 6px 10px;
+            background: #7f1d1d; border: 1px solid #ef4444;
+            color: #fff; font-size: 11px; font-weight: 600;
+            border-radius: 6px; cursor: pointer; white-space: nowrap;
+        }
+
+        /* Ringkasan Metode */
+        .info-text { font-size: 11.5px; line-height: 1.5; color: #e2cfc7; }
+        .info-text strong { color: #fde68a; }
+        .deciding-box {
+            margin-top: 8px;
+            padding: 7px 9px;
+            background: rgba(180, 83, 9, 0.2);
+            border-left: 3px solid #f59e0b;
+            border-radius: 0 6px 6px 0;
+            font-size: 11px;
+            line-height: 1.45;
+            color: #fef3c7;
+        }
+
+        /* Popup Analitik Bergaya Kartu Gelap */
+        .leaflet-popup-content-wrapper {
+            background: #1f120e !important;
+            color: #fdf6f0 !important;
+            border: 1px solid #853123 !important;
+            border-radius: 10px !important;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.6) !important;
+        }
+        .leaflet-popup-tip { background: #1f120e !important; border: 1px solid #853123; }
+        .leaflet-popup-close-button { color: #fca5a5 !important; }
+        .ana-popup { min-width: 265px; max-width: 315px; font-size: 12px; }
+        .ana-head {
+            border-bottom: 1px solid #4d3026;
+            padding-bottom: 7px; margin-bottom: 8px;
+            display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+        }
+        .ana-title { font-size: 13.5px; font-weight: 700; color: #fff7ed; }
+        .ana-sub { font-size: 10.5px; color: #c7a99b; margin-top: 2px; }
+        .ana-badge {
+            padding: 2px 7px; border-radius: 5px;
+            font-size: 10px; font-weight: 700; white-space: nowrap; display: inline-block;
+        }
+        .ana-kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+        .ana-kpi {
+            background: #2c1a14; border: 1px solid #4d3026;
+            border-radius: 6px; padding: 6px 8px;
+        }
+        .ana-kpi-lbl { font-size: 10px; color: #c7a99b; }
+        .ana-kpi-val { font-size: 12px; font-weight: 700; color: #fde68a; margin-top: 1px; }
+        .ana-bar {
+            display: flex; height: 8px; border-radius: 999px; overflow: hidden;
+            background: #3a241c; margin-bottom: 8px;
+        }
+        .ana-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+        .ana-table td { padding: 3px 2px; border-bottom: 1px solid rgba(77,48,38,0.5); font-size: 11.5px; }
+        .ana-table td.lbl { color: #c7a99b; }
+        .ana-table td.val { color: #fff7ed; font-weight: 600; text-align: right; }
+        .ana-dom-box {
+            margin-bottom: 8px; padding: 6px 8px;
+            background: #2c1a14; border: 1px solid #4d3026; border-radius: 6px;
+        }
+        .ana-dom-title { font-size: 10px; color: #fbbf24; font-weight: 700; margin-bottom: 4px; }
+        .ana-dom-row { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin-bottom: 2px; }
+        .ana-note {
+            background: rgba(127, 29, 29, 0.28);
+            border-left: 3px solid #ef4444;
+            padding: 6px 8px;
+            border-radius: 0 6px 6px 0;
+            font-size: 11px;
+            line-height: 1.45;
+            color: #fde8e8;
+        }
+
+        /* Modal Info Data & Kualitas */
+        .modal-backdrop {
+            display: none; position: fixed; inset: 0; z-index: 2000;
+            background: rgba(10, 5, 4, 0.78); backdrop-filter: blur(4px);
+            align-items: center; justify-content: center; padding: 18px;
+        }
+        .modal-backdrop.open { display: flex; }
+        .modal-box {
+            width: 100%; max-width: 720px; max-height: 86vh;
+            background: #241612; border: 1px solid #853123;
+            border-radius: 12px; display: flex; flex-direction: column;
+            box-shadow: 0 18px 45px rgba(0,0,0,0.7);
+        }
+        .modal-head {
+            padding: 13px 16px; border-bottom: 1px solid var(--border-brown);
+            display: flex; justify-content: space-between; align-items: center;
+            background: linear-gradient(90deg, #3b1414, #2f1d17);
+            border-radius: 12px 12px 0 0;
+        }
+        .modal-head h2 { font-size: 14.5px; color: #fff7ed; }
+        .modal-close {
+            background: none; border: none; color: #fca5a5;
+            font-size: 18px; cursor: pointer;
+        }
+        .modal-body { padding: 14px 16px; overflow-y: auto; font-size: 12px; line-height: 1.55; color: #e7d5cd; }
+        .modal-sec { margin-bottom: 14px; }
+        .modal-sec h3 { font-size: 12.5px; color: #fbbf24; margin-bottom: 6px; border-bottom: 1px dashed var(--border-brown); padding-bottom: 3px; }
+        .inv-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+        .inv-table th { text-align: left; padding: 5px; background: #160e0b; color: #fca5a5; border: 1px solid var(--border-brown); }
+        .inv-table td { padding: 5px; border: 1px solid var(--border-brown); }
+
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: var(--bg-dark); }
+        ::-webkit-scrollbar-thumb { background: #5c382c; border-radius: 4px; }
+
+        @media (max-width: 1050px) {
+            html, body { overflow: auto; }
+            .workspace { flex-direction: column; height: auto; }
+            .sidebar-left, .sidebar-right { width: 100%; border: none; }
+            .map-wrapper { height: 65vh; }
+        }
+    </style>
+</head>
+<body>
+    <!-- HEADER UTAMA -->
+    <header class="app-header">
+        <div class="brand">
+            <img src="logo-boyolali.png" alt="Logo Kabupaten Boyolali" class="brand-logo">
+            <div>
+                <h1>WebGIS Zonasi Kerawanan Longsor Kabupaten Boyolali</h1>
+                <p>Pemodelan Multi-Kriteria Fuzzy-AHP (9 Parameter Fisik &amp; Lingkungan)</p>
+            </div>
+        </div>
+        <div class="header-actions">
+            <button class="hdr-btn" onclick="openInfoModal()"><i class="fas fa-database"></i> Info Data &amp; Kualitas</button>
+            <div class="header-badge">Lewa Aptanang Putro &bull; PRAKTIKUM SISTEM INFORMASI Geospasial</div>
+        </div>
+    </header>
+
+    <!-- RUANG KERJA 3 PANEL -->
+    <div class="workspace">
+        <!-- PANEL KIRI: BASEMAP, FILTER KERAWANAN & KONTROL LAYER -->
+        <aside class="sidebar-left">
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-map"></i> Peta Dasar (Basemap)</div>
+                <div class="basemap-grid">
+                    <button class="bm-btn active" onclick="setBasemap('light', this)">Light</button>
+                    <button class="bm-btn" onclick="setBasemap('dark', this)">Dark</button>
+                    <button class="bm-btn" onclick="setBasemap('street', this)">Jalan</button>
+                    <button class="bm-btn" onclick="setBasemap('sat', this)">Satelit</button>
+                </div>
+            </div>
+
+            <!-- [LAPORAN - FITUR INTERAKTIVITAS: FILTER KELAS KERAWANAN] -->
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-filter"></i> Filter Kelas Kerawanan</div>
+                <div class="filter-grid">
+                    <button class="flt-btn active" style="flex:1 1 100%;" onclick="filterLongsor('ALL', this)">Semua Kelas</button>
+                    <button class="flt-btn" onclick="filterLongsor('Sangat Tinggi', this)">Sangat Tinggi</button>
+                    <button class="flt-btn" onclick="filterLongsor('Tinggi', this)">Tinggi</button>
+                    <button class="flt-btn" onclick="filterLongsor('Sedang', this)">Sedang</button>
+                    <button class="flt-btn" onclick="filterLongsor('Rendah', this)">Rendah</button>
+                </div>
+            </div>
+
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-layer-group"></i> Kontrol Layer</div>
+                <label class="layer-item"><input type="checkbox" checked onchange="toggleLayer('centroid', this.checked)"> Titik Centroid Kecamatan</label>
+                <label class="layer-item"><input type="checkbox" checked onchange="toggleLayer('admin', this.checked)"> Batas Administrasi (22 Kec.)</label>
+                <label class="layer-item"><input type="checkbox" checked onchange="toggleLayer('longsor', this.checked)"> <strong>Peta Kerawanan Longsor</strong></label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('sungai', this.checked)"> Jaringan Sungai</label>
+
+                <div class="layer-group-lbl">9 Parameter Fuzzy-AHP (Aktifkan Satu-Satu)</div>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('slope', this.checked)"> 1. Kemiringan Lereng (0,273)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('hujan', this.checked)"> 2. Curah Hujan CHIRPS (0,207)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('drain', this.checked)"> 3. Kepadatan Drainase (0,201)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('geol', this.checked)"> 4. Geologi (0,080)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('lahan', this.checked)"> 5. Tutupan Lahan (0,079)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('tanah', this.checked)"> 6. Jenis Tanah (0,056)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('sesar', this.checked)"> 7. Kedekatan Sesar (0,055)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('ndvi', this.checked)"> 8. Kerapatan Vegetasi NDVI (0,039)</label>
+                <label class="layer-item"><input type="checkbox" onchange="toggleLayer('aspect', this.checked)"> 9. Arah Lereng / Aspect (0,010)</label>
+
+                <div class="slider-wrap">
+                    <div class="slider-val"><span>Transparansi Layer Aktif</span><span id="op-lbl">85%</span></div>
+                    <input type="range" min="15" max="100" value="85" oninput="setLayerOpacity(this.value)">
+                </div>
+            </div>
+        </aside>
+
+        <!-- PANEL TENGAH: KANVAS PETA + LEGENDA DINAMIS MELAYANG -->
+        <main class="map-wrapper">
+            <div id="map"></div>
+
+            <div class="floating-legend">
+                <div class="legend-header">
+                    <span><i class="fas fa-palette"></i> Legenda Layer Aktif</span>
+                    <button class="legend-toggle" onclick="toggleLegendBox()" title="Lipat/Buka Legenda"><i id="leg-icon" class="fas fa-chevron-down"></i></button>
+                </div>
+                <div id="legend-body" class="legend-body"></div>
+            </div>
+
+            <div class="map-hint"><i class="fas fa-mouse-pointer"></i> Klik titik kecamatan, poligon zona, atau batang grafik untuk melihat detail</div>
+        </main>
+
+        <!-- PANEL KANAN: GRAFIK PLOTLY, PERINGKAT KECAMATAN & INTERPRETASI -->
+        <aside class="sidebar-right">
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-chart-bar"></i> Statistik Hasil</div>
+                <div class="tab-bar">
+                    <button class="tab-btn active" onclick="switchTab('tab-kelas', this)">Luas Kelas</button>
+                    <button class="tab-btn" onclick="switchTab('tab-kec', this)">22 Kecamatan</button>
+                    <button class="tab-btn" onclick="switchTab('tab-bobot', this)">Bobot F-AHP</button>
+                </div>
+                <div id="tab-kelas" class="chart-panel active"><div id="chart-kerawanan" class="chart-box"></div></div>
+                <div id="tab-kec" class="chart-panel">
+                    <div id="chart-kecamatan" class="chart-box-tall"></div>
+                    <div class="chart-hint"><i class="fas fa-hand-pointer"></i> Klik salah satu batang kecamatan untuk zoom ke peta</div>
+                </div>
+                <div id="tab-bobot" class="chart-panel"><div id="chart-bobot" class="chart-box"></div></div>
+            </div>
+
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-sort-amount-down"></i> Peringkat Kecamatan Rawan (T + ST)</div>
+                <table class="rank-table">
+                    <thead>
+                        <tr>
+                            <th>Kecamatan</th>
+                            <th style="text-align:right;">T+ST (ha)</th>
+                            <th style="text-align:right;">Dominan</th>
+                        </tr>
+                    </thead>
+                    <tbody id="rank-body"></tbody>
+                </table>
+                <div class="btn-row">
+                    <button id="btn-toggle-rank" class="toggle-btn" onclick="toggleAllRanks()">Tampilkan Semua 22 Kecamatan</button>
+                    <button class="csv-btn" onclick="downloadKecCSV()" title="Unduh Tabel Kecamatan CSV"><i class="fas fa-download"></i> CSV</button>
+                </div>
+            </div>
+
+            <div class="panel-card">
+                <div class="panel-title"><i class="fas fa-book-open"></i> Metode &amp; Interpretasi Hasil</div>
+                <p class="info-text">
+                    <strong>Pola Spasial:</strong> Zona rawan <em>Tinggi–Sangat Tinggi</em> terpusat di <strong>Boyolali Barat</strong> (lereng Gunung Merapi–Merbabu) akibat lereng curam (&gt;45%), material piroklastik lepas, dan kedekatan sesar. Wilayah <strong>Tengah–Timur</strong> relatif aman karena morfologi datar (&lt;8%).
+                </p>
+                <div class="deciding-box">
+                    <strong>Faktor Penentu Utama:</strong> Seluruh Kabupaten Boyolali berada pada kelas curah hujan seragam (&gt;3.000 mm/tahun). Karena faktor cuaca bersifat konstan di semua kecamatan, penentu aman atau rawannya wilayah bergeser pada <strong>Kemiringan Lereng (bobot 0,273)</strong>, jenis tanah, dan geologi.
+                </div>
+            </div>
+        </aside>
+    </div>
+
+    <!-- MODAL INFO DATA, KUALITAS & KETERBATASAN -->
+    <div id="info-modal" class="modal-backdrop" onclick="if(event.target===this) closeInfoModal()">
+        <div class="modal-box">
+            <div class="modal-head">
+                <h2><i class="fas fa-info-circle"></i> Inventaris Data, Kualitas &amp; Keterbatasan Kajian</h2>
+                <button class="modal-close" onclick="closeInfoModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div class="modal-sec">
+                    <h3>1. Inventaris Sumber Data (9 Parameter &amp; Batas Wilayah)</h3>
+                    <table class="inv-table">
+                        <thead>
+                            <tr><th>Parameter / Layer</th><th>Sumber Data</th><th>Pengolahan Utama</th><th>Bobot F-AHP</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr><td>Kemiringan Lereng (Slope)</td><td>DEMNAS</td><td>Tool Slope &amp; Reclassify (QGIS)</td><td>0,273</td></tr>
+                            <tr><td>Curah Hujan</td><td>CHIRPS</td><td>Clip &amp; Reclassify</td><td>0,207</td></tr>
+                            <tr><td>Kepadatan Drainase</td><td>Ina-Geoportal (Sungai)</td><td>Line Density (QGIS)</td><td>0,201</td></tr>
+                            <tr><td>Geologi &amp; Kedekatan Sesar</td><td>Data Geologi &amp; Sesar Boyolali</td><td>Buffer &amp; Reclassify</td><td>0,080 &amp; 0,055</td></tr>
+                            <tr><td>Tutupan Lahan &amp; NDVI</td><td>Sentinel-2 MSI Level-2A (GEE)</td><td>Band 8 NIR &amp; Band 4 Red</td><td>0,079 &amp; 0,039</td></tr>
+                            <tr><td>Jenis Tanah</td><td>Peta Tanah Indonesia (1:50.000)</td><td>Klasifikasi Tekstur &amp; Erodibilitas</td><td>0,056</td></tr>
+                            <tr><td>Arah Lereng (Aspect)</td><td>DEMNAS</td><td>Tool Aspect (QGIS)</td><td>0,010</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="modal-sec">
+                    <h3>2. Sistem Koordinat, Kualitas Data &amp; Kaidah Visualisasi</h3>
+                    <p>Seluruh layer analisis spasial diseragamkan pada sistem proyeksi UTM saat pemrosesan di QGIS, kemudian diekspor ke <strong>WGS 84 (EPSG:4326)</strong> melalui <code>qgis2web</code> agar selaras dengan peta dasar web. Geometri layer berukuran besar telah disederhanakan untuk menjaga performa WebGIS, serta dilengkapi metadata dan pengecekan validitas geometri. Simbologi mengikuti kaidah variabel visual: <em>Value</em> (terang–gelap) untuk data ordinal, <em>Hue</em> untuk data nominal, dan <em>Rainbow Scale</em> khusus untuk data siklik (<em>Aspect</em>).</p>
+                </div>
+                <div class="modal-sec">
+                    <h3>3. Keterbatasan Kajian</h3>
+                    <p>Distribusi curah hujan tahunan CHIRPS di seluruh Boyolali seragam pada kelas &gt;3.000 mm/tahun sehingga tidak membedakan variasi antar-kecamatan. Selain itu, pembobotan Fuzzy-AHP bergantung pada matriks perbandingan kriteria dan belum divalidasi langsung terhadap inventaris titik kejadian longsor historis di lapangan.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- LIBRARY LEAFLET & DATA SPASIAL -->
+    <script src="js/qgis2web_expressions.js"></script>
+    <script src="js/leaflet.js"></script>
+    <script src="js/L.Control.Layers.Tree.min.js"></script>
+    <script src="js/leaflet.rotatedMarker.js"></script>
+    <script src="js/leaflet.pattern.js"></script>
+    <script src="js/leaflet-hash.js"></script>
+    <script src="js/Autolinker.min.js"></script>
+    <script src="js/rbush.min.js"></script>
+    <script src="js/labelgun.min.js"></script>
+    <script src="js/labels.js"></script>
+    <script src="js/leaflet-measure.js"></script>
+    <script src="js/leaflet-search.js"></script>
+
+    <script src="data/KELERANGAN_AR_0.js"></script>
+    <script src="data/KEPADATAN_DRAINASE_AR_1.js"></script>
+    <script src="data/ASPECT_AR_2.js"></script>
+    <script src="data/PENUTUPLAHAN_AR_3.js"></script>
+    <script src="data/VEGETASI_AR_4.js"></script>
+    <script src="data/TANAH_AR_5.js"></script>
+    <script src="data/GEOLOGI_AR_6.js"></script>
+    <script src="data/CURAHUJAN_AR_7.js"></script>
+    <script src="data/SESAR_AR_8.js"></script>
+    <script src="data/LONGSOR_AR_9.js"></script>
+    <script src="data/ADMINISTRASI_AR_25K_10.js"></script>
+    <script src="data/SUNGAI_LN_25K_11.js"></script>
+    <script src="data/Centroid_Kecamatan_12.js"></script>
+
+    <script>
+        /* =====================================================================
+           [LAPORAN - 1. INISIALISASI PETA, BASEMAP & TOMBOL RESET EXTENT]
+           ===================================================================== */
+        var boyolaliBounds = L.latLngBounds(
+            L.latLng(-7.693103757506933, 110.29344798334182),
+            L.latLng(-7.114517545926122, 110.94180180040479)
+        );
+        var map = L.map('map', { zoomControl: false, maxZoom: 19, minZoom: 8 }).fitBounds(boyolaliBounds);
+        new L.Hash(map);
+        map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a> &middot; <a href="https://qgis.org">QGIS</a> &middot; Fuzzy-AHP Boyolali');
+
+        var basemaps = {
+            light: L.layerGroup([
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri', maxZoom: 16 }),
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 })
+            ]),
+            dark: L.layerGroup([
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri', maxZoom: 16 }),
+                L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}', { maxZoom: 16 })
+            ]),
+            street: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri World Street Map', maxZoom: 19 }),
+            sat: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { attribution: '&copy; Esri World Imagery', maxZoom: 19 })
+        };
+        var currentBasemap = basemaps.light.addTo(map);
+
+        function setBasemap(key, btn) {
+            if (currentBasemap) map.removeLayer(currentBasemap);
+            currentBasemap = basemaps[key].addTo(map);
+            document.querySelectorAll('.bm-btn').forEach(function(b) { b.classList.remove('active'); });
+            btn.classList.add('active');
+        }
+
+        L.control.zoom({ position: 'topleft' }).addTo(map);
+
+        // Tombol Reset Extent ke Wilayah Kabupaten Boyolali
+        var ResetControl = L.Control.extend({
+            options: { position: 'topleft' },
+            onAdd: function() {
+                var container = L.DomUtil.create('div', 'leaflet-bar');
+                var btn = L.DomUtil.create('a', '', container);
+                btn.innerHTML = '<i class="fas fa-home"></i>';
+                btn.title = 'Reset Tampilan ke Kabupaten Boyolali';
+                btn.href = '#';
+                btn.onclick = function(e) {
+                    e.preventDefault();
+                    map.closePopup();
+                    map.fitBounds(boyolaliBounds);
+                };
+                return container;
+            }
+        });
+        map.addControl(new ResetControl());
+
+        new L.Control.Measure({
+            position: 'topleft',
+            primaryLengthUnit: 'meters', secondaryLengthUnit: 'kilometers',
+            primaryAreaUnit: 'sqmeters', secondaryAreaUnit: 'hectares'
+        }).addTo(map);
+        var measureBtn = document.querySelector('.leaflet-control-measure-toggle');
+        if (measureBtn) {
+            measureBtn.innerHTML = '<i class="fas fa-ruler-combined"></i>';
+            measureBtn.title = 'Ukur Jarak & Luas';
+        }
+
+        function openInfoModal() { document.getElementById('info-modal').classList.add('open'); }
+        function closeInfoModal() { document.getElementById('info-modal').classList.remove('open'); }
+
+        /* =====================================================================
+           [LAPORAN - 2. FUNGSI PEMBANTU FORMAT & POPUP ANALITIK]
+           ===================================================================== */
+        function fmtNum(val, dec) {
+            if (dec === undefined) dec = 2;
+            if (val === null || val === undefined || val === '') return '-';
+            var n = Number(val);
+            return isNaN(n) ? val : n.toLocaleString('id-ID', { maximumFractionDigits: dec });
+        }
+
+        function getBadgeStyle(kelas) {
+            var mapCol = {
+                'Sangat Tinggi': { bg: '#7f1d1d', fg: '#fecaca', border: '#ef4444' },
+                'Tinggi':        { bg: '#dc2626', fg: '#ffffff', border: '#f87171' },
+                'Sedang':        { bg: '#b45309', fg: '#fef3c7', border: '#f59e0b' },
+                'Rendah':        { bg: '#fde68a', fg: '#451a03', border: '#d97706' }
+            };
+            return mapCol[kelas] || { bg: '#5c382c', fg: '#fdf6f0', border: '#853123' };
+        }
+
+        function makeBadge(kelas) {
+            var st = getBadgeStyle(kelas);
+            return '<span class="ana-badge" style="background:' + st.bg + ';color:' + st.fg + ';border:1px solid ' + st.border + '">' + (kelas || '-') + '</span>';
+        }
+
+        function buildParamPopup(title, subtitle, rows, noteText) {
+            var html = '<div class="ana-popup">' +
+                '<div class="ana-head"><div><div class="ana-title">' + title + '</div><div class="ana-sub">' + subtitle + '</div></div></div>' +
+                '<table class="ana-table">';
+            rows.forEach(function(item) {
+                html += '<tr><td class="lbl">' + item.lbl + '</td><td class="val">' + item.val + '</td></tr>';
+            });
+            html += '</table>';
+            if (noteText) {
+                html += '<div class="ana-note"><strong>Analisis:</strong> ' + noteText + '</div>';
+            }
+            html += '</div>';
+            return html;
+        }
+
+        function getDrainVal(props) {
+            if (!props) return '-';
+            for (var k in props) {
+                if (k.indexOf('Kepadatan') === 0 && props[k] !== null) return props[k];
+            }
+            return '-';
+        }
+
+        /* =====================================================================
+           [LAPORAN - 3. SIMBOLOGI SESUAI TIPE DATA (VARIABEL VISUAL)]
+           - Ordinal: Gradasi Value (terang -> gelap)
+           - Nominal: Perbedaan Hue (rona warna)
+           - Siklik (Aspect): Rainbow Colour Scale
+           ===================================================================== */
+        var layers = {};
+        var currentOpacity = 0.85;
+        var activeLongsorFilter = 'ALL';
+
+        // 1. Kemiringan Lereng (Ordinal)
+        map.createPane('pane_slope'); map.getPane('pane_slope').style.zIndex = 400;
+        layers.slope = L.geoJson(json_KELERANGAN_AR_0, {
+            pane: 'pane_slope',
+            style: function(f) {
+                var c = { '<8%': '#fef3c7', '8-15%': '#fdba74', '15-25%': '#ea580c', '25-45%': '#b91c1c', '>45%': '#450a0a' };
+                return { pane: 'pane_slope', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['Slope_repp_Persentase_Slope'])] || '#a8a29e' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                var slp = p['Slope_repp_Persentase_Slope'];
+                var note = (slp === '>45%' || slp === '25-45%')
+                    ? 'Lereng curam hingga sangat curam memperbesar gaya gravitasi pemicu pergerakan massa tanah.'
+                    : 'Lereng landai hingga agak miring memiliki stabilitas mekanis lereng yang relatif lebih baik.';
+                l.bindPopup(buildParamPopup('Kemiringan Lereng (Slope)', 'Bobot Kriteria Fuzzy-AHP: 0,273 (Tertinggi)', [
+                    { lbl: 'Kemiringan Lereng', val: slp },
+                    { lbl: 'Kelas Lereng', val: p['Slope_repp_Kelas'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['Slope_repp_b_kls_slope'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['Slope_repp_b_kr_slope'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Slope_repp_Luas_Ha']) + ' ha' }
+                ], note));
+            }
+        });
+
+        // 2. Curah Hujan CHIRPS
+        map.createPane('pane_hujan'); map.getPane('pane_hujan').style.zIndex = 401;
+        layers.hujan = L.geoJson(json_CURAHUJAN_AR_7, {
+            pane: 'pane_hujan',
+            style: function(f) {
+                var isHigh = String(f.properties['Hujan_repp1_Intensitas']).indexOf('3.000') !== -1;
+                return { pane: 'pane_hujan', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: isHigh ? '#7f1d1d' : '#f59e0b' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Curah Hujan Tahunan (CHIRPS)', 'Bobot Kriteria Fuzzy-AHP: 0,207', [
+                    { lbl: 'Intensitas Hujan', val: p['Hujan_repp1_Intensitas'] },
+                    { lbl: 'Kelas Hujan', val: p['Hujan_repp1_DN'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['Hujan_repp1_b_kls_hujan'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['Hujan_repp1_b_kr_hujan'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Hujan_repp1_Luas_Ha']) + ' ha' }
+                ], 'Curah hujan tinggi (>3.000 mm/tahun) meningkatkan kejenuhan air dan tekanan pori tanah yang menurunkan kestabilan lereng.'));
+            }
+        });
+
+        // 3. Kepadatan Drainase (Ordinal)
+        map.createPane('pane_drain'); map.getPane('pane_drain').style.zIndex = 402;
+        layers.drain = L.geoJson(json_KEPADATAN_DRAINASE_AR_1, {
+            pane: 'pane_drain',
+            style: function(f) {
+                var v = String(getDrainVal(f.properties)).trim();
+                var c = { '0-1,24': '#fef3c7', '1,24-2,49': '#fcd34d', '2,49-3,73': '#d97706', '3,73-4,97': '#9a3412', '>4,97': '#451a03' };
+                return { pane: 'pane_drain', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[v] || '#d97706' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Kepadatan Drainase', 'Bobot Kriteria Fuzzy-AHP: 0,201', [
+                    { lbl: 'Kepadatan Sungai', val: getDrainVal(p) + ' km/km²' },
+                    { lbl: 'Kelas Drainase', val: p['DN'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['b_kls_drain'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['b_kr_drainase'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Luas_Ha']) + ' ha' }
+                ], 'Jaringan sungai yang rapat menandakan aktivitas pengikisan dan erosi alur yang tinggi pada kaki lereng.'));
+            }
+        });
+
+        // 4. Geologi (Nominal - Hue)
+        map.createPane('pane_geol'); map.getPane('pane_geol').style.zIndex = 403;
+        layers.geol = L.geoJson(json_GEOLOGI_AR_6, {
+            pane: 'pane_geol',
+            style: function(f) {
+                var c = {
+                    'Aluvium': '#0d9488', 'Hasil Gunung Api Kwarter Muda': '#dc2626',
+                    'Hasil Gunung Api Kwarter Tua': '#ca8a04', 'Hasil Gunung Api Tak Teruraikan': '#78350f',
+                    'Miosen Fasies Sedimen': '#7c3aed', 'Pliosen Fasies Sedimen': '#db2777',
+                    'Plistosen Fasies Gunung Api': '#ea580c'
+                };
+                return { pane: 'pane_geol', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['Geologi Repp — data_geologi_boyolali_Kelas'])] || '#a8a29e' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                var kls = p['Geologi Repp — data_geologi_boyolali_Kelas'];
+                var note = (String(kls).indexOf('Gunung Api') !== -1)
+                    ? 'Material gunung api/piroklastik lepas belum terkompaksi kuat sehingga lebih labil dan mudah tererosi.'
+                    : 'Karakteristik litologi batuan memengaruhi daya ikat dan kekuatan geser massa tanah.';
+                l.bindPopup(buildParamPopup('Kondisi Geologi', 'Bobot Kriteria Fuzzy-AHP: 0,080', [
+                    { lbl: 'Kelas Geologi', val: kls },
+                    { lbl: 'Formasi', val: p['Geologi Repp — data_geologi_boyolali_FORMATION'] },
+                    { lbl: 'Litologi', val: p['Geologi Repp — data_geologi_boyolali_CLASS_LITH'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['Geologi Repp — data_geologi_boyolali_b_kls_geol'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['Geologi Repp — data_geologi_boyolali_b_kr_geologi'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Geologi Repp — data_geologi_boyolali_Luas_Ha']) + ' ha' }
+                ], note));
+            }
+        });
+
+        // 5. Tutupan Lahan (Nominal - Hue)
+        map.createPane('pane_lahan'); map.getPane('pane_lahan').style.zIndex = 404;
+        layers.lahan = L.geoJson(json_PENUTUPLAHAN_AR_3, {
+            pane: 'pane_lahan',
+            style: function(f) {
+                var c = {
+                    'Badan Air': '#0284c7', 'Hutan/Vegetasi Lebat': '#15803d', 'Lahan Kosong': '#78350f',
+                    'Lahan Terbangun': '#dc2626', 'Perkebunan': '#65a30d', 'Persawahan': '#84cc16',
+                    'Semak Belukar/Vegetasi Rendah': '#eab308'
+                };
+                return { pane: 'pane_lahan', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['Tutupan Lahan_repp — tutupan_lahan_Jenis'])] || '#a8a29e' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Tutupan Lahan', 'Bobot Kriteria Fuzzy-AHP: 0,079', [
+                    { lbl: 'Jenis Tutupan', val: p['Tutupan Lahan_repp — tutupan_lahan_Jenis'] },
+                    { lbl: 'Kode Kelas', val: p['Tutupan Lahan_repp — tutupan_lahan_class'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['Tutupan Lahan_repp — tutupan_lahan_b_kls_lahan'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['Tutupan Lahan_repp — tutupan_lahan_b_kr_lhn'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Tutupan Lahan_repp — tutupan_lahan_Luas_Ha']) + ' ha' }
+                ], 'Hutan dan vegetasi lebat menjaga stabilitas lereng, sedangkan lahan terbuka atau permukiman di lereng lebih rentan longsor.'));
+            }
+        });
+
+        // 6. Jenis Tanah (Nominal - Hue)
+        map.createPane('pane_tanah'); map.getPane('pane_tanah').style.zIndex = 405;
+        layers.tanah = L.geoJson(json_TANAH_AR_5, {
+            pane: 'pane_tanah',
+            style: function(f) {
+                var c = { 'Grumosol': '#d97706', 'Latosol': '#16a34a', 'Regosol': '#dc2626', 'Aluvial': '#0284c7' };
+                return { pane: 'pane_tanah', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['JNSTNH'])] || '#92400e' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                var jns = p['JNSTNH'];
+                var note = (jns === 'Regosol')
+                    ? 'Tanah Regosol bertekstur lepas dan sangat mudah tererosi sehingga meningkatkan kerentanan longsor.'
+                    : 'Tanah Latosol memiliki tata udara baik dan agregat lebih stabil terhadap hantaman air hujan.';
+                l.bindPopup(buildParamPopup('Jenis Tanah (Skala 1:50.000)', 'Bobot Kriteria Fuzzy-AHP: 0,056', [
+                    { lbl: 'Jenis Tanah', val: jns },
+                    { lbl: 'Klasifikasi FAO', val: p['JenisTanah_repp — jenis_tanah_boyolali_FAOSOIL'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['JenisTanah_repp — jenis_tanah_boyolali_b_kls_tanah'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['JenisTanah_repp — jenis_tanah_boyolali_b_kr_tanah'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['JenisTanah_repp — jenis_tanah_boyolali_Luas_Ha']) + ' ha' }
+                ], note));
+            }
+        });
+
+        // 7. Kedekatan Sesar (Ordinal)
+        map.createPane('pane_sesar'); map.getPane('pane_sesar').style.zIndex = 406;
+        layers.sesar = L.geoJson(json_SESAR_AR_8, {
+            pane: 'pane_sesar',
+            style: function(f) {
+                var v = String(f.properties['Sesar_repp — sesar_repp_Kedekatan']).trim();
+                var c = { '>1000 m': '#fef3c7', '500-1000 m': '#ea580c', '0-500 m': '#7f1d1d' };
+                return { pane: 'pane_sesar', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[v] || '#d6d3d1' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Kedekatan Terhadap Sesar Aktif', 'Bobot Kriteria Fuzzy-AHP: 0,055', [
+                    { lbl: 'Buffer Jarak Sesar', val: p['Sesar_repp — sesar_repp_Kedekatan'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['b_kls_sesar'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['b_kr_sesar'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Sesar_repp — sesar_repp_Luas_Ha']) + ' ha' }
+                ], 'Zona dekat jalur sesar (0–500 m) memiliki rekahan batuan lebih banyak dan struktur geologi lebih lemah.'));
+            }
+        });
+
+        // 8. Kerapatan Vegetasi NDVI (Ordinal)
+        map.createPane('pane_ndvi'); map.getPane('pane_ndvi').style.zIndex = 407;
+        layers.ndvi = L.geoJson(json_VEGETASI_AR_4, {
+            pane: 'pane_ndvi',
+            style: function(f) {
+                var c = { 'Awan dan Air': '#fef9c3', 'Non-Vegetasi': '#d9f99d', 'Vegetasi Tidak Rapat': '#84cc16', 'Vegetasi Cukup Rapat': '#16a34a', 'Vegetasi Rapat': '#14532d' };
+                return { pane: 'pane_ndvi', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['REMARK'])] || '#a8a29e' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Kerapatan Vegetasi (NDVI)', 'Sentinel-2 MSI Level-2A • Bobot F-AHP: 0,039', [
+                    { lbl: 'Kerapatan Vegetasi', val: p['REMARK'] },
+                    { lbl: 'Kelas NDVI', val: p['DN'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['b_kls_ndvi'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['b_kr_ndvi'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Luas_Ha']) + ' ha' }
+                ], 'Akar vegetasi rapat berfungsi mengikat massa tanah, meningkatkan infiltrasi, dan meredam erosi percik air hujan.'));
+            }
+        });
+
+        // 9. Arah Lereng / Aspect (Siklik -> Rainbow Colour Scale)
+        map.createPane('pane_aspect'); map.getPane('pane_aspect').style.zIndex = 408;
+        layers.aspect = L.geoJson(json_ASPECT_AR_2, {
+            pane: 'pane_aspect',
+            style: function(f) {
+                var c = {
+                    'Utara': '#ef4444',
+                    'Tenggara dan Timur Laut': '#f59e0b',
+                    'Timur dan Barat': '#22c55e',
+                    'Selatan': '#06b6d4',
+                    'Barat Daya dan Barat Laut': '#8b5cf6',
+                    'Datar': '#94a3b8'
+                };
+                return { pane: 'pane_aspect', stroke: false, fill: true, fillOpacity: currentOpacity, fillColor: c[String(f.properties['Aspect_repp_Arah Kelerengan'])] || '#94a3b8' };
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Arah Lereng (Aspect)', 'Skala Pelangi Siklik • Bobot F-AHP: 0,010', [
+                    { lbl: 'Arah Hadap Lereng', val: p['Aspect_repp_Arah Kelerengan'] },
+                    { lbl: 'Kelas Aspect', val: p['Aspect_repp_Kelas'] },
+                    { lbl: 'Bobot Kelas', val: fmtNum(p['Aspect_repp_b_kls_aspect'], 3) },
+                    { lbl: 'Skor Terbobot', val: fmtNum(p['Aspect_repp_b_kr_aspect'], 4) },
+                    { lbl: 'Luas Area', val: fmtNum(p['Aspect_repp_Luas_Ha']) + ' ha' }
+                ], 'Arah hadap lereng memengaruhi paparan sinar matahari, arah datangnya hujan, kelembapan tanah, dan pertumbuhan vegetasi.'));
+            }
+        });
+
+        // 10. PETA HASIL KERAWANAN LONGSOR (Ordinal + Filter Interaktif)
+        function styleLongsor(f) {
+            var kls = String(f.properties['REMARK'] || f.properties['TINGKAT']);
+            var c = { 'Rendah': '#fde68a', 'Sedang': '#d97706', 'Tinggi': '#dc2626', 'Sangat Tinggi': '#7f1d1d' };
+            var match = (activeLongsorFilter === 'ALL' || kls === activeLongsorFilter);
+            return {
+                pane: 'pane_longsor',
+                stroke: false,
+                fill: true,
+                fillOpacity: match ? currentOpacity : 0,
+                fillColor: c[kls] || '#a8a29e',
+                interactive: match
+            };
+        }
+
+        map.createPane('pane_longsor'); map.getPane('pane_longsor').style.zIndex = 409;
+        layers.longsor = L.geoJson(json_LONGSOR_AR_9, {
+            pane: 'pane_longsor',
+            style: styleLongsor,
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                var kls = p['TINGKAT'] || p['REMARK'];
+                var interp = {
+                    'Sangat Tinggi': 'Prioritas utama mitigasi. Umumnya berada di lereng curam (>45%) kaki Gunung Merapi–Merbabu dengan material vulkanik lepas dan dekat jalur sesar.',
+                    'Tinggi': 'Zona rawan tinggi yang memerlukan pengendalian tata ruang, terasering, dan pemantauan saat intensitas hujan tinggi.',
+                    'Sedang': 'Kerawanan menengah; tetap perlu penguatan drainase permukaan dan penjagaan tutupan vegetasi.',
+                    'Rendah': 'Zona relatif aman, umumnya pada morfologi datar (<8%) dengan tanah Latosol dan lahan sawah/vegetasi stabil.'
+                };
+                var html = '<div class="ana-popup">' +
+                    '<div class="ana-head"><div><div class="ana-title">Zona Kerawanan Longsor</div><div class="ana-sub">Hasil Overlay Fuzzy-AHP Boyolali</div></div>' + makeBadge(kls) + '</div>' +
+                    '<div class="ana-kpi-grid">' +
+                        '<div class="ana-kpi"><div class="ana-kpi-lbl">Luas Total Kelas</div><div class="ana-kpi-val">' + fmtNum(p['Luas_Ha']) + ' ha</div></div>' +
+                        '<div class="ana-kpi"><div class="ana-kpi-lbl">Proporsi Wilayah</div><div class="ana-kpi-val">' + fmtNum(p['Persentase']) + ' %</div></div>' +
+                    '</div>' +
+                    '<table class="ana-table"><tr><td class="lbl">Rentang Skor Total</td><td class="val">' + (p['BOBOT_TOTAL'] || '-') + '</td></tr></table>' +
+                    '<div class="ana-note"><strong>Interpretasi:</strong> ' + (interp[kls] || 'Zona klasifikasi kerawanan longsor.') + '</div></div>';
+                l.bindPopup(html);
+            }
+        }).addTo(map);
+
+        function filterLongsor(kelas, btn) {
+            activeLongsorFilter = kelas;
+            document.querySelectorAll('.flt-btn').forEach(function(b) { b.classList.remove('active'); });
+            btn.classList.add('active');
+            layers.longsor.setStyle(styleLongsor);
+        }
+
+        // 11. Batas Administrasi Kecamatan
+        map.createPane('pane_admin'); map.getPane('pane_admin').style.zIndex = 410;
+        layers.admin = L.geoJson(json_ADMINISTRASI_AR_25K_10, {
+            pane: 'pane_admin',
+            interactive: false,
+            style: { pane: 'pane_admin', color: '#29150e', weight: 1.5, opacity: 0.9, fillOpacity: 0 }
+        }).addTo(map);
+
+        // 12. Jaringan Sungai
+        map.createPane('pane_sungai'); map.getPane('pane_sungai').style.zIndex = 411;
+        layers.sungai = L.geoJson(json_SUNGAI_LN_25K_11, {
+            pane: 'pane_sungai',
+            style: { pane: 'pane_sungai', color: '#0284c7', weight: 1.3, opacity: 0.85 },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                l.bindPopup(buildParamPopup('Jaringan Sungai', 'Hidrologi Kabupaten Boyolali', [
+                    { lbl: 'Nama Sungai', val: p['NAMOBJ'] || 'Tanpa Nama' },
+                    { lbl: 'Klasifikasi', val: p['REMARK'] || '-' }
+                ], 'Aliran sungai yang rapat berpotensi mempercepat erosi tebing dan melemahkan kaki lereng.'));
+            }
+        });
+
+        // Fungsi bantu cek titik di dalam poligon (Point-in-Polygon) untuk Kriteria Dominan
+        function pointInRing(pt, ring) {
+            var x = pt[0], y = pt[1], inside = false;
+            for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+                var xi = ring[i][0], yi = ring[i][1];
+                var xj = ring[j][0], yj = ring[j][1];
+                var intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi);
+                if (intersect) inside = !inside;
+            }
+            return inside;
+        }
+
+        function pointInFeature(lngLat, geom) {
+            if (!geom) return false;
+            if (geom.type === 'Polygon') {
+                return pointInRing(lngLat, geom.coordinates[0]);
+            }
+            if (geom.type === 'MultiPolygon') {
+                for (var i = 0; i < geom.coordinates.length; i++) {
+                    if (pointInRing(lngLat, geom.coordinates[i][0])) return true;
+                }
+            }
+            return false;
+        }
+
+        function getDominantCriteria(lngLat) {
+            var sources = [
+                { data: json_KELERANGAN_AR_0, nama: 'Kemiringan Lereng', kelasKey: 'Slope_repp_Persentase_Slope', skorKey: 'Slope_repp_b_kr_slope' },
+                { data: json_CURAHUJAN_AR_7, nama: 'Curah Hujan', kelasKey: 'Hujan_repp1_Intensitas', skorKey: 'Hujan_repp1_b_kr_hujan' },
+                { data: json_KEPADATAN_DRAINASE_AR_1, nama: 'Kepadatan Drainase', kelasKey: 'DN', skorKey: 'b_kr_drainase' },
+                { data: json_GEOLOGI_AR_6, nama: 'Geologi', kelasKey: 'Geologi Repp — data_geologi_boyolali_Kelas', skorKey: 'Geologi Repp — data_geologi_boyolali_b_kr_geologi' },
+                { data: json_PENUTUPLAHAN_AR_3, nama: 'Tutupan Lahan', kelasKey: 'Tutupan Lahan_repp — tutupan_lahan_Jenis', skorKey: 'Tutupan Lahan_repp — tutupan_lahan_b_kr_lhn' },
+                { data: json_TANAH_AR_5, nama: 'Jenis Tanah', kelasKey: 'JNSTNH', skorKey: 'JenisTanah_repp — jenis_tanah_boyolali_b_kr_tanah' },
+                { data: json_SESAR_AR_8, nama: 'Kedekatan Sesar', kelasKey: 'Sesar_repp — sesar_repp_Kedekatan', skorKey: 'b_kr_sesar' },
+                { data: json_VEGETASI_AR_4, nama: 'Kerapatan NDVI', kelasKey: 'REMARK', skorKey: 'b_kr_ndvi' },
+                { data: json_ASPECT_AR_2, nama: 'Arah Lereng', kelasKey: 'Aspect_repp_Arah Kelerengan', skorKey: 'Aspect_repp_b_kr_aspect' }
+            ];
+            var found = [];
+            sources.forEach(function(src) {
+                if (!src.data || !src.data.features) return;
+                for (var i = 0; i < src.data.features.length; i++) {
+                    var feat = src.data.features[i];
+                    if (pointInFeature(lngLat, feat.geometry)) {
+                        var p = feat.properties;
+                        found.push({
+                            nama: src.nama,
+                            kelas: p[src.kelasKey] || '-',
+                            skor: Number(p[src.skorKey] || 0)
+                        });
+                        break;
+                    }
+                }
+            });
+            found.sort(function(a, b) { return b.skor - a.skor; });
+            return found;
+        }
+
+        // 13. Centroid Kecamatan
+        map.createPane('pane_centroid'); map.getPane('pane_centroid').style.zIndex = 412;
+        layers.centroid = L.geoJson(json_Centroid_Kecamatan_12, {
+            pane: 'pane_centroid',
+            pointToLayer: function(f, latlng) {
+                return L.circleMarker(latlng, {
+                    pane: 'pane_centroid', radius: 5.5,
+                    color: '#451a03', weight: 2, fillColor: '#fffbeb', fillOpacity: 1
+                });
+            },
+            onEachFeature: function(f, l) {
+                var p = f.properties;
+                var nama = p['WADMKC'] || p['NAMOBJ'] || 'Kecamatan';
+                var tot = Number(p['Lua_Kec_Ha'] || 0);
+                var st = Number(p['Luas_ST_Ha'] || 0);
+                var t  = Number(p['Luas_T_Ha'] || 0);
+                var s  = Number(p['Luas_S_Ha'] || 0);
+                var r  = Number(p['Luas_R_Ha'] || 0);
+                var rawanGab = st + t;
+                var pct = function(v) { return tot > 0 ? ((v / tot) * 100).toFixed(1) : '0.0'; };
+
+                l.bindTooltip('<div style="color:#29150e;font-size:10px;font-weight:700;text-shadow:1px 1px 0 #fff,-1px -1px 0 #fff,1px -1px 0 #fff,-1px 1px 0 #fff;">' + nama + '</div>', {
+                    permanent: true, direction: 'top', offset: L.point(0, -7)
+                });
+
+                var dom = p['Rawan_Dom'] || '-';
+                var analisisKec = (Number(pct(rawanGab)) >= 25 || dom === 'Tinggi' || dom === 'Sangat Tinggi')
+                    ? 'Kecamatan <strong>' + nama + '</strong> memiliki proporsi kerawanan Tinggi–Sangat Tinggi sebesar <strong>' + pct(rawanGab) + '%</strong>. Perlu prioritas mitigasi lereng, penguatan vegetasi berakar dalam, dan pembatasan permukiman di tebing curam.'
+                    : 'Kecamatan <strong>' + nama + '</strong> didominasi zona relatif aman (Rendah: <strong>' + pct(r) + '%</strong>) dengan topografi cenderung datar dan kondisi tanah yang lebih stabil.';
+
+                var domList = getDominantCriteria(f.geometry.coordinates);
+                var domHtml = '';
+                if (domList.length > 0) {
+                    domHtml = '<div class="ana-dom-box">' +
+                        '<div class="ana-dom-title">KRITERIA DOMINAN (TITIK PUSAT)</div>';
+                    domList.slice(0, 3).forEach(function(d, idx) {
+                        domHtml += '<div class="ana-dom-row">' +
+                            '<span style="color:#e7d5cd;">' + (idx + 1) + '. ' + d.nama + ' (' + d.kelas + ')</span>' +
+                            '<strong style="color:#fde68a;">' + d.skor.toFixed(4) + '</strong></div>';
+                    });
+                    domHtml += '</div>';
+                }
+
+                var html = '<div class="ana-popup">' +
+                    '<div class="ana-head"><div><div class="ana-title">Kec. ' + nama + '</div><div class="ana-sub">Kab. ' + (p['WADMKK'] || 'Boyolali') + ', ' + (p['WADMPR'] || 'Jawa Tengah') + '</div></div>' + makeBadge(dom) + '</div>' +
+                    '<div class="ana-kpi-grid">' +
+                        '<div class="ana-kpi"><div class="ana-kpi-lbl">Luas Wilayah</div><div class="ana-kpi-val">' + fmtNum(tot) + ' ha</div></div>' +
+                        '<div class="ana-kpi"><div class="ana-kpi-lbl">Rawan T + ST</div><div class="ana-kpi-val">' + fmtNum(rawanGab) + ' ha (' + pct(rawanGab) + '%)</div></div>' +
+                    '</div>' +
+                    '<div class="ana-bar" title="Proporsi ST | T | S | R">' +
+                        '<div style="width:' + pct(st) + '%;background:#7f1d1d;"></div>' +
+                        '<div style="width:' + pct(t)  + '%;background:#dc2626;"></div>' +
+                        '<div style="width:' + pct(s)  + '%;background:#d97706;"></div>' +
+                        '<div style="width:' + pct(r)  + '%;background:#fde68a;"></div>' +
+                    '</div>' +
+                    '<table class="ana-table">' +
+                        '<tr><td class="lbl">&#9632; Sangat Tinggi</td><td class="val">' + fmtNum(st) + ' ha (' + pct(st) + '%)</td></tr>' +
+                        '<tr><td class="lbl">&#9632; Tinggi</td><td class="val">' + fmtNum(t) + ' ha (' + pct(t) + '%)</td></tr>' +
+                        '<tr><td class="lbl">&#9632; Sedang</td><td class="val">' + fmtNum(s) + ' ha (' + pct(s) + '%)</td></tr>' +
+                        '<tr><td class="lbl">&#9632; Rendah</td><td class="val">' + fmtNum(r) + ' ha (' + pct(r) + '%)</td></tr>' +
+                    '</table>' +
+                    domHtml +
+                    '<div class="ana-note">' + analisisKec + '</div></div>';
+                l.bindPopup(html);
+            }
+        }).addTo(map);
+
+        /* =====================================================================
+           [LAPORAN - 4. LEGENDA DINAMIS & KONTROL LAYER]
+           ===================================================================== */
+        var LEGEND_DEFS = {
+            longsor: { title: 'Kerawanan Longsor (Ordinal)', items: [
+                ['#7f1d1d', 'Sangat Tinggi'], ['#dc2626', 'Tinggi'], ['#d97706', 'Sedang'], ['#fde68a', 'Rendah']
+            ]},
+            slope: { title: 'Kemiringan Lereng (Ordinal)', items: [
+                ['#450a0a', '>45% (Sangat Curam)'], ['#b91c1c', '25–45% (Curam)'], ['#ea580c', '15–25% (Agak Curam)'],
+                ['#fdba74', '8–15% (Landai)'], ['#fef3c7', '<8% (Datar)']
+            ]},
+            hujan: { title: 'Curah Hujan (CHIRPS)', items: [
+                ['#7f1d1d', '>3.000 mm/tahun'], ['#f59e0b', '2.500–3.000 mm/tahun']
+            ]},
+            drain: { title: 'Kepadatan Drainase (km/km²)', items: [
+                ['#451a03', '>4,97'], ['#9a3412', '3,73–4,97'], ['#d97706', '2,49–3,73'],
+                ['#fcd34d', '1,24–2,49'], ['#fef3c7', '0–1,24']
+            ]},
+            geol: { title: 'Geologi (Nominal - Hue)', items: [
+                ['#dc2626', 'Gunung Api Kwarter Muda'], ['#ca8a04', 'Gunung Api Kwarter Tua'],
+                ['#78350f', 'Gunung Api Tak Teruraikan'], ['#ea580c', 'Plistosen Fasies G. Api'],
+                ['#7c3aed', 'Miosen Fasies Sedimen'], ['#db2777', 'Pliosen Fasies Sedimen'], ['#0d9488', 'Aluvium']
+            ]},
+            lahan: { title: 'Tutupan Lahan (Nominal - Hue)', items: [
+                ['#15803d', 'Hutan/Vegetasi Lebat'], ['#65a30d', 'Perkebunan'], ['#84cc16', 'Persawahan'],
+                ['#eab308', 'Semak Belukar'], ['#dc2626', 'Lahan Terbangun'], ['#78350f', 'Lahan Kosong'], ['#0284c7', 'Badan Air']
+            ]},
+            tanah: { title: 'Jenis Tanah (Nominal - Hue)', items: [
+                ['#dc2626', 'Regosol'], ['#d97706', 'Grumosol'], ['#16a34a', 'Latosol'], ['#0284c7', 'Aluvial']
+            ]},
+            sesar: { title: 'Kedekatan Sesar (Ordinal)', items: [
+                ['#7f1d1d', '0–500 m'], ['#ea580c', '500–1000 m'], ['#fef3c7', '>1000 m']
+            ]},
+            ndvi: { title: 'Kerapatan Vegetasi NDVI (Ordinal)', items: [
+                ['#14532d', 'Vegetasi Rapat'], ['#16a34a', 'Vegetasi Cukup Rapat'],
+                ['#84cc16', 'Vegetasi Tidak Rapat'], ['#d9f99d', 'Non-Vegetasi'], ['#fef9c3', 'Awan & Air']
+            ]},
+            aspect: { title: 'Arah Lereng (Siklik - Rainbow)', items: [
+                ['#ef4444', 'Utara'], ['#f59e0b', 'Tenggara & Timur Laut'], ['#22c55e', 'Timur & Barat'],
+                ['#06b6d4', 'Selatan'], ['#8b5cf6', 'Barat Daya & Barat Laut'], ['#94a3b8', 'Datar']
+            ]},
+            sungai: { title: 'Hidrologi', items: [['#0284c7', 'Jaringan Sungai']] }
+        };
+
+        function updateLegend() {
+            var body = document.getElementById('legend-body');
+            var html = '';
+            Object.keys(LEGEND_DEFS).forEach(function(k) {
+                if (layers[k] && map.hasLayer(layers[k])) {
+                    var def = LEGEND_DEFS[k];
+                    html += '<div class="legend-sec-title">' + def.title + '</div>';
+                    def.items.forEach(function(it) {
+                        html += '<div class="legend-row"><span class="legend-swatch" style="background:' + it[0] + ';"></span>' + it[1] + '</div>';
+                    });
+                }
+            });
+            if (layers.centroid && map.hasLayer(layers.centroid)) {
+                html += '<div class="legend-row" style="margin-top:5px;"><span class="legend-swatch" style="background:#fffbeb;border-radius:50%;border:2px solid #451a03;"></span>Centroid Kecamatan</div>';
+            }
+            body.innerHTML = html || '<div style="color:#c7a99b;">Tidak ada layer aktif.</div>';
+        }
+
+        function toggleLegendBox() {
+            var b = document.getElementById('legend-body');
+            var ic = document.getElementById('leg-icon');
+            b.classList.toggle('collapsed');
+            ic.className = b.classList.contains('collapsed') ? 'fas fa-chevron-up' : 'fas fa-chevron-down';
+        }
+
+        function toggleLayer(key, visible) {
+            if (!layers[key]) return;
+            if (visible) { map.addLayer(layers[key]); } else { map.removeLayer(layers[key]); }
+            updateLegend();
+        }
+
+        function setLayerOpacity(val) {
+            document.getElementById('op-lbl').textContent = val + '%';
+            currentOpacity = val / 100;
+            layers.longsor.setStyle(styleLongsor);
+            ['slope','hujan','drain','geol','lahan','tanah','sesar','ndvi','aspect'].forEach(function(k) {
+                if (layers[k]) layers[k].setStyle({ fillOpacity: currentOpacity });
+            });
+        }
+        updateLegend();
+
+        // Pencarian Kecamatan
+        map.addControl(new L.Control.Search({
+            layer: layers.centroid,
+            initial: false,
+            hideMarkerOnCollapse: true,
+            propertyName: 'WADMKC',
+            textPlaceholder: 'Cari kecamatan...',
+            zoom: 12
+        }));
+        var searchBtn = document.querySelector('.leaflet-control-search .search-button');
+        if (searchBtn) {
+            searchBtn.innerHTML = '<i class="fas fa-search"></i>';
+            searchBtn.title = 'Cari Kecamatan';
+        }
+
+        /* =====================================================================
+           [LAPORAN - 5. STATISTIK PLOTLY.JS, SINKRONISASI PETA & EKSPOR CSV]
+           ===================================================================== */
+        function switchTab(id, btn) {
+            document.querySelectorAll('.chart-panel').forEach(function(p) { p.classList.remove('active'); });
+            document.querySelectorAll('.tab-btn').forEach(function(b) { b.classList.remove('active'); });
+            document.getElementById(id).classList.add('active');
+            btn.classList.add('active');
+            window.dispatchEvent(new Event('resize'));
+        }
+
+        function zoomToKecamatan(nama) {
+            layers.centroid.eachLayer(function(lyr) {
+                var n = lyr.feature.properties['WADMKC'] || lyr.feature.properties['NAMOBJ'];
+                if (n === nama) {
+                    map.setView(lyr.getLatLng(), 12);
+                    lyr.openPopup();
+                }
+            });
+        }
+
+        var plotlyTheme = {
+            paper_bgcolor: 'rgba(0,0,0,0)',
+            plot_bgcolor: 'rgba(0,0,0,0)',
+            font: { color: '#f5e6df', size: 10 },
+            margin: { t: 10, r: 14, b: 40, l: 55 }
+        };
+
+        // Grafik 1: Luas Kelas Kerawanan
+        (function() {
+            var order = ['Rendah', 'Sedang', 'Tinggi', 'Sangat Tinggi'];
+            var sums = { 'Rendah': 0, 'Sedang': 0, 'Tinggi': 0, 'Sangat Tinggi': 0 };
+            json_LONGSOR_AR_9.features.forEach(function(f) {
+                var k = f.properties['REMARK'] || f.properties['TINGKAT'];
+                if (sums.hasOwnProperty(k)) sums[k] += Number(f.properties['Luas_Ha'] || 0);
+            });
+            Plotly.newPlot('chart-kerawanan', [{
+                x: order,
+                y: order.map(function(k) { return sums[k]; }),
+                type: 'bar',
+                marker: { color: ['#fde68a', '#d97706', '#dc2626', '#7f1d1d'] },
+                hovertemplate: '%{x}: %{y:,.1f} ha<extra></extra>'
+            }], Object.assign({}, plotlyTheme, {
+                yaxis: { title: 'Luas (ha)', gridcolor: '#4d3026' }
+            }), { responsive: true, displayModeBar: false });
+        })();
+
+        // Grafik 2: Komposisi 22 Kecamatan (Klik Batang -> Zoom ke Peta)
+        var sortedKec = json_Centroid_Kecamatan_12.features.slice().sort(function(a, b) {
+            var aTot = Number(a.properties['Luas_ST_Ha'] || 0) + Number(a.properties['Luas_T_Ha'] || 0);
+            var bTot = Number(b.properties['Luas_ST_Ha'] || 0) + Number(b.properties['Luas_T_Ha'] || 0);
+            return bTot - aTot;
+        });
+
+        (function() {
+            var names = sortedKec.map(function(f) { return f.properties['WADMKC'] || f.properties['NAMOBJ']; });
+            var makeTrace = function(key, label, color) {
+                return {
+                    y: names,
+                    x: sortedKec.map(function(f) { return Number(f.properties[key] || 0); }),
+                    name: label, type: 'bar', orientation: 'h', marker: { color: color }
+                };
+            };
+            Plotly.newPlot('chart-kecamatan', [
+                makeTrace('Luas_ST_Ha', 'Sangat Tinggi', '#7f1d1d'),
+                makeTrace('Luas_T_Ha', 'Tinggi', '#dc2626'),
+                makeTrace('Luas_S_Ha', 'Sedang', '#d97706'),
+                makeTrace('Luas_R_Ha', 'Rendah', '#fde68a')
+            ], Object.assign({}, plotlyTheme, {
+                barmode: 'stack',
+                margin: { t: 8, r: 10, b: 35, l: 85 },
+                xaxis: { title: 'Luas (ha)', gridcolor: '#4d3026' },
+                yaxis: { autorange: 'reversed' },
+                legend: { orientation: 'h', y: -0.18, font: { size: 9 } }
+            }), { responsive: true, displayModeBar: false });
+
+            document.getElementById('chart-kecamatan').on('plotly_click', function(data) {
+                if (data && data.points && data.points.length > 0) {
+                    zoomToKecamatan(data.points[0].y);
+                }
+            });
+        })();
+
+        // Grafik 3: Bobot Kriteria Fuzzy-AHP
+        Plotly.newPlot('chart-bobot', [{
+            y: ['Arah Lereng', 'NDVI', 'Jarak Sesar', 'Jenis Tanah', 'Tutupan Lahan', 'Geologi', 'Drainase', 'Curah Hujan', 'Kemiringan Lereng'],
+            x: [0.010, 0.039, 0.055, 0.056, 0.079, 0.080, 0.201, 0.207, 0.273],
+            type: 'bar', orientation: 'h',
+            marker: { color: ['#d97706','#d97706','#b45309','#b45309','#dc2626','#dc2626','#991b1b','#991b1b','#7f1d1d'] },
+            hovertemplate: '%{y}: %{x:.3f}<extra></extra>'
+        }], Object.assign({}, plotlyTheme, {
+            margin: { t: 8, r: 18, b: 35, l: 115 },
+            xaxis: { title: 'Bobot Kriteria', gridcolor: '#4d3026' }
+        }), { responsive: true, displayModeBar: false });
+
+        // Tabel Peringkat Kecamatan
+        var showAllRanks = false;
+        function renderRankTable() {
+            var tbody = document.getElementById('rank-body');
+            tbody.innerHTML = '';
+            var list = showAllRanks ? sortedKec : sortedKec.slice(0, 6);
+            list.forEach(function(feat) {
+                var p = feat.properties;
+                var nama = p['WADMKC'] || p['NAMOBJ'];
+                var rawan = Number(p['Luas_ST_Ha'] || 0) + Number(p['Luas_T_Ha'] || 0);
+                var tr = document.createElement('tr');
+                tr.innerHTML = '<td><strong>' + nama + '</strong></td>' +
+                    '<td style="text-align:right;">' + fmtNum(rawan) + '</td>' +
+                    '<td style="text-align:right;">' + makeBadge(p['Rawan_Dom']) + '</td>';
+                tr.onclick = function() { zoomToKecamatan(nama); };
+                tbody.appendChild(tr);
+            });
+        }
+        function toggleAllRanks() {
+            showAllRanks = !showAllRanks;
+            document.getElementById('btn-toggle-rank').textContent = showAllRanks ? 'Tampilkan 6 Teratas' : 'Tampilkan Semua 22 Kecamatan';
+            renderRankTable();
+        }
+        renderRankTable();
+
+        // Ekspor Tabel Rekap 22 Kecamatan ke CSV
+        function downloadKecCSV() {
+            var rows = [['Kecamatan', 'Luas_Total_Ha', 'Sangat_Tinggi_Ha', 'Tinggi_Ha', 'Sedang_Ha', 'Rendah_Ha', 'Rawan_T_ST_Ha', 'Persen_Rawan', 'Dominan']];
+            sortedKec.forEach(function(f) {
+                var p = f.properties;
+                var nama = p['WADMKC'] || p['NAMOBJ'];
+                var tot = Number(p['Lua_Kec_Ha'] || 0);
+                var st = Number(p['Luas_ST_Ha'] || 0);
+                var t  = Number(p['Luas_T_Ha'] || 0);
+                var s  = Number(p['Luas_S_Ha'] || 0);
+                var r  = Number(p['Luas_R_Ha'] || 0);
+                var gab = st + t;
+                var pct = tot > 0 ? ((gab / tot) * 100).toFixed(2) : '0.00';
+                rows.push([nama, tot.toFixed(2), st.toFixed(2), t.toFixed(2), s.toFixed(2), r.toFixed(2), gab.toFixed(2), pct, p['Rawan_Dom'] || '-']);
+            });
+            var csv = '\uFEFF' + rows.map(function(r) { return r.join(','); }).join('\n');
+            var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'rekap_kerawanan_longsor_boyolali.csv';
+            a.click();
+        }
+    </script>
+</body>
+</html>
